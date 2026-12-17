@@ -1,0 +1,13 @@
+qemu-system-aarch64 \
+  -machine virt \
+  -cpu cortex-a72 \
+  -smp 4 \
+  -m 4G \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
+  -drive if=pflash,format=raw,file=./AAVMF_VARS.fd \
+  -drive if=none,file=debian-arm64.qcow2,format=qcow2,id=hd0 \
+  -device virtio-blk-pci,drive=hd0 \
+  -netdev user,id=net0,hostfwd=tcp::2222-:22 \
+  -device virtio-net-pci,netdev=net0 \
+  -monitor unix:/tmp/qemu-monitor.sock,server,nowait \
+  -nographic

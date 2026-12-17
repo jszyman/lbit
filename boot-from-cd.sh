@@ -1,0 +1,19 @@
+qemu-system-aarch64 \
+  -machine virt \
+  -cpu cortex-a72 \
+  -smp 4 \
+  -m 4G \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/AAVMF/AAVMF_CODE.fd \
+  -drive if=pflash,format=raw,file=./AAVMF_VARS.fd \
+  -drive if=none,file=debian-arm64.qcow2,format=qcow2,id=hd0 \
+  -device virtio-blk-pci,drive=hd0 \
+  -drive if=none,file=debian-13.8.0-arm64-netinst.iso,format=raw,readonly=on,id=cd0 \
+  -device virtio-scsi-pci \
+  -device scsi-cd,drive=cd0 \
+  -netdev user,id=net0 \
+  -device virtio-net-pci,netdev=net0 \
+  -device virtio-gpu-pci \
+  -device qemu-xhci \
+  -device usb-kbd \
+  -device usb-tablet \
+  -display gtk
