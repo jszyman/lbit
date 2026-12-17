@@ -8,8 +8,19 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import asyncssh
+
 SOCKET_PATH = "/tmp/qemu-boot-inspector.sock"
 WORK_DIR = Path("/tmp/qemu-inspector")
+SSH_DIAGNOSTICS = {
+    "time": "systemd-analyze time",
+    "blame": "systemd-analyze blame",
+    "critical-chain": "systemd-analyze critical-chain",
+    "dmesg": "dmesg -T",
+    "modules": "lsmod",
+}
+SSH_USER_RE = re.compile(r"[A-Za-z0-9._-]+")
+SSH_HOST_RE = re.compile(r"[A-Za-z0-9.:-]+")
 
 # Matches ANSI CSI/OSC escape sequences emitted by UEFI (AAVMF) and GRUB
 ANSI_ESCAPE_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
@@ -20,8 +31,8 @@ class BootEvent:
     seq: int
     timestamp_ms: float
     stage: str
-    source: str  # "daemon" | "serial" | "qmp" | "qemu_stderr"
-    event_type: str  # "log" | "stage_change" | "qmp_event" | "status"
+    source: str  # "daemon" | "serial" | "qmp" | "qemu_stderr" | "ssh"
+    event_type: str  # "log" | "stage_change" | "qmp_event" | "status" | "ssh_diagnostic"
     data: Any
 
 
@@ -289,6 +300,87 @@ class QemuBootDaemon:
         await self.qmp_writer.drain()
         return {"status": "sent", "hmp_command": command}
 
+    async def execute_ssh_diagnostics(
+        self, host: str, port: int, user: str, password: str, diagnostics: list[str]
+    ) -> dict[str, Any]:
+        if (
+            not isinstance(host, str)
+            or not SSH_HOST_RE.fullmatch(host)
+            or host.startswith("-")
+            or not isinstance(user, str)
+            or not SSH_USER_RE.fullmatch(user)
+            or user.startswith("-")
+        ):
+            return {"status": "error", "message": "Invalid SSH host or user"}
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            return {"status": "error", "message": "SSH port must be between 1 and 65535"}
+        if not isinstance(password, str) or not password:
+            return {"status": "error", "message": "SSH password must not be empty"}
+        if not isinstance(diagnostics, list) or not diagnostics:
+            return {"status": "error", "message": "At least one SSH diagnostic is required"}
+        if any(
+            not isinstance(name, str) or name not in SSH_DIAGNOSTICS
+            for name in diagnostics
+        ):
+            return {
+                "status": "error",
+                "message": f"Unknown SSH diagnostic; choose from {', '.join(SSH_DIAGNOSTICS)}",
+            }
+
+        results = []
+        try:
+            async with asyncssh.connect(
+                host,
+                port=port,
+                username=user,
+                password=password,
+                connect_timeout=5,
+            ) as connection:
+                for name in diagnostics:
+                    command = SSH_DIAGNOSTICS[name]
+                    await self.session.emit(
+                        "ssh", "status", f"Running guest diagnostic: {name}"
+                    )
+                    try:
+                        completed = await asyncio.wait_for(
+                            connection.run(command, check=False), timeout=20
+                        )
+                        result = {
+                            "diagnostic": name,
+                            "command": command,
+                            "exit_code": completed.exit_status,
+                            "stdout": completed.stdout.rstrip(),
+                            "stderr": completed.stderr.rstrip(),
+                        }
+                    except asyncio.TimeoutError:
+                        result = {
+                            "diagnostic": name,
+                            "command": command,
+                            "exit_code": None,
+                            "stdout": "",
+                            "stderr": "",
+                            "error": "SSH diagnostic timed out after 20 seconds",
+                        }
+                    except asyncssh.Error as exc:
+                        result = {
+                            "diagnostic": name,
+                            "command": command,
+                            "exit_code": None,
+                            "stdout": "",
+                            "stderr": "",
+                            "error": f"SSH diagnostic failed: {exc}",
+                        }
+
+                    results.append(result)
+                    await self.session.emit("ssh", "ssh_diagnostic", result)
+        except (asyncssh.Error, OSError, asyncio.TimeoutError) as exc:
+            message = f"SSH connection failed: {exc}"
+            await self.session.emit("ssh", "status", message)
+            return {"status": "error", "message": message}
+
+        status = "ok" if all(result["exit_code"] == 0 for result in results) else "error"
+        return {"status": status, "results": results}
+
     async def handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
@@ -337,6 +429,24 @@ class QemuBootDaemon:
                     )
                     await writer.drain()
 
+                elif cmd == "ssh":
+                    res = await self.execute_ssh_diagnostics(
+                        req.get("host", "localhost"),
+                        req.get("port", 2222),
+                        req.get("user", ""),
+                        req.get("password", ""),
+                        req.get("diagnostics", []),
+                    )
+                    writer.write(
+                        (
+                            json.dumps(
+                                {"type": "response", "cmd": cmd, "result": res}
+                            )
+                            + "\n"
+                        ).encode("utf-8")
+                    )
+                    await writer.drain()
+
                 elif cmd == "summary":
                     summary = {
                         "current_stage": self.session.detector.current_stage,
@@ -361,6 +471,7 @@ class QemuBootDaemon:
             os.unlink(SOCKET_PATH)
 
         server = await asyncio.start_unix_server(self.handle_client, path=SOCKET_PATH)
+        os.chmod(SOCKET_PATH, 0o600)
         print(f"[Daemon] Listening on {SOCKET_PATH}")
         async with server:
             await server.serve_forever()

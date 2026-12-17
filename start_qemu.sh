@@ -2,6 +2,14 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PYTHON="${SCRIPT_DIR}/.venv/bin/python"
+
+if [[ ! -x "${PYTHON}" ]]; then
+    echo "Project virtual environment not found. Create it and install dependencies:" >&2
+    echo "  python3.14 -m venv .venv" >&2
+    echo "  .venv/bin/python -m pip install -r requirements.txt" >&2
+    exit 1
+fi
 
 QEMU_CMD=(
     qemu-system-aarch64
@@ -22,4 +30,4 @@ QEMU_CMD=(
     -display gtk
 )
 
-python3.14 "${SCRIPT_DIR}/cli.py" start --cmd "${QEMU_CMD[*]}"
+"${PYTHON}" "${SCRIPT_DIR}/cli.py" start --cmd "${QEMU_CMD[*]}"

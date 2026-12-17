@@ -4,7 +4,7 @@ This directory provides a small boot-inspection stack for running the Debian ARM
 
 - `start_qemu.sh` - launches the VM through the inspector CLI.
 - `backend/daemon.py` - runs QEMU, captures serial and QMP output, detects boot stages, and stores events.
-- `cli.py` - starts the VM, watches boot events, sends HMP commands, and prints boot summaries.
+- `cli.py` - starts the VM, watches boot events, sends HMP commands, runs guest SSH diagnostics, and prints boot summaries.
 
 The intended flow is:
 
@@ -34,6 +34,8 @@ The working directory must be this VM directory because several paths are relati
 - QEMU with `qemu-system-aarch64`
 - AArch64 UEFI firmware at `/usr/share/AAVMF/AAVMF_CODE.fd`
 - Python 3.14
+- Python 3.14 virtual-environment support (`sudo apt install python3.14-venv` on Ubuntu if `venv` is unavailable)
+- `asyncssh`, installed only in the project virtual environment
 - GTK support for the configured graphical display
 
 The VM disk and firmware files must exist:
@@ -51,7 +53,10 @@ From this directory, start the daemon in terminal 1:
 
 ```bash
 cd /home/kuba/vms/debian-arm64
-python3.14 backend/daemon.py
+# Install python3.14-venv first if this Python lacks venv/ensurepip support.
+python3.14 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python backend/daemon.py
 ```
 
 Keep the daemon running. In terminal 2, launch the VM:
@@ -66,7 +71,7 @@ The daemon adds QMP and serial Unix sockets to the QEMU command automatically. Q
 In terminal 3, watch the boot:
 
 ```bash
-python3.14 cli.py watch
+.venv/bin/python cli.py watch
 ```
 
 The GTK VM window is opened by QEMU. With SSH configured in the guest, the host can connect with:
@@ -82,7 +87,7 @@ Stop a foreground daemon with `Ctrl+C`.
 Run the CLI from the VM directory:
 
 ```bash
-python3.14 cli.py --help
+.venv/bin/python cli.py --help
 ```
 
 ### Start QEMU
@@ -90,7 +95,7 @@ python3.14 cli.py --help
 Start QEMU by supplying a complete QEMU command string without `-qmp` or `-serial`:
 
 ```bash
-python3.14 cli.py start --cmd \
+.venv/bin/python cli.py start --cmd \
   "qemu-system-aarch64 -machine virt -cpu cortex-a72 -smp 4 -m 4G ..."
 ```
 
@@ -107,13 +112,13 @@ Starting again while QEMU is still running returns an error.
 Replay events from the beginning and continue with live events:
 
 ```bash
-python3.14 cli.py watch
+.venv/bin/python cli.py watch
 ```
 
 Replay only events after a sequence number:
 
 ```bash
-python3.14 cli.py watch --from-seq 250
+.venv/bin/python cli.py watch --from-seq 250
 ```
 
 `--from-seq` is useful for reconnecting after the CLI is interrupted or for inspecting a later portion of a boot session.
@@ -121,17 +126,34 @@ python3.14 cli.py watch --from-seq 250
 ### Send an HMP command
 
 ```bash
-python3.14 cli.py hmp "info status"
-python3.14 cli.py hmp "info registers"
-python3.14 cli.py hmp "info block"
+.venv/bin/python cli.py hmp "info status"
+.venv/bin/python cli.py hmp "info registers"
+.venv/bin/python cli.py hmp "info block"
 ```
 
 The CLI reports that the command was sent. QMP/HMP replies are recorded as live events and can be observed with `cli.py watch`.
 
+### Collect guest boot diagnostics over SSH
+
+After Debian has finished booting and its SSH server is available, run the guest diagnostics with the guest account password:
+
+```bash
+.venv/bin/python cli.py ssh --user <guest-user>
+```
+
+The CLI prompts for the password without echoing it. By default, it runs `systemd-analyze time`, `systemd-analyze blame`, `systemd-analyze critical-chain`, `dmesg -T`, and `lsmod` on the guest at `localhost:2222`. Select one diagnostic with `--diagnostic`, or override the forwarded host and port:
+
+```bash
+.venv/bin/python cli.py ssh --user <guest-user> --diagnostic critical-chain
+.venv/bin/python cli.py ssh --user <guest-user> --host localhost --port 2222 --diagnostic dmesg
+```
+
+The password is sent only to the local daemon over its user-only Unix socket and is not included in events or saved to disk. SSH host keys are verified against the host's known-hosts file. Connection and command timeouts apply. Results and failures are returned by the CLI and recorded as `ssh` events, which are also visible through `cli.py watch`. These diagnostics are requested explicitly; they do not run automatically during early boot, when SSH is not yet available.
+
 ### Print a summary
 
 ```bash
-python3.14 cli.py summary
+.venv/bin/python cli.py summary
 ```
 
 The summary contains the current detected stage, stage timestamps, and total event count.
@@ -177,7 +199,7 @@ Live CLI subscribers receive the same JSON event objects that are written to `ev
 }
 ```
 
-Event sources are `daemon`, `serial`, `qmp`, or `qemu_stderr`. Event types are `log`, `stage_change`, `qmp_event`, or `status`.
+Event sources are `daemon`, `serial`, `qmp`, `qemu_stderr`, or `ssh`. Event types are `log`, `stage_change`, `qmp_event`, `status`, or `ssh_diagnostic`.
 
 The daemon socket is:
 
@@ -204,7 +226,7 @@ These scripts do not use the boot-inspection daemon unless modified to pass the 
 If the CLI reports that the daemon socket is missing, start the daemon before running CLI commands:
 
 ```bash
-python3.14 backend/daemon.py
+.venv/bin/python backend/daemon.py
 ```
 
 ### QEMU is already running
@@ -230,7 +252,7 @@ For a local QEMU install, the actual AAVMF firmware filename or directory may di
 
 ### SSH is unreachable
 
-Confirm that guest SSH is enabled, then verify the host forward:
+Confirm that the guest has finished booting and its SSH server is enabled, then verify the host forward and account password:
 
 ```bash
 ssh -p 2222 <guest-user>@localhost

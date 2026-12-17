@@ -1,5 +1,6 @@
 /AAVMF_VARS.fd
 /AAVMF_VARS.fd.bak
+/.venv/
 /__pycache__/
 /backend/__pycache__/
 /debian-13.8.0-arm64-netinst.iso
