@@ -1,0 +1,7 @@
+/AAVMF_VARS.fd
+/AAVMF_VARS.fd.bak
+/__pycache__/
+/backend/__pycache__/
+/debian-13.8.0-arm64-netinst.iso
+/debian-arm64.qcow2
+/debian-arm64.qcow2.bak
